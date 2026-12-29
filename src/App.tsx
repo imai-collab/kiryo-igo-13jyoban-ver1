@@ -42,6 +42,26 @@ import type {
 type DifficultyFilter = 'all' | Difficulty;
 type ColorFilter = 'all' | 'B' | 'W';
 
+type ClearStatus =
+  | 'hints_perfect'
+  | 'hints_mistake'
+  | 'no_hints_perfect'
+  | 'no_hints_mistake';
+
+const CLEAR_MARKS: Record<ClearStatus, string> = {
+  hints_perfect: '✓',
+  hints_mistake: '△',
+  no_hints_perfect: '⭕️',
+  no_hints_mistake: '▲',
+};
+
+const CLEAR_LABELS: Record<ClearStatus, string> = {
+  hints_perfect: '✓（候補ON・全問正解）',
+  hints_mistake: '△（候補ON・ミスあり）',
+  no_hints_perfect: '⭕️（候補OFF・全問正解）',
+  no_hints_mistake: '▲（候補OFF・ミスあり）',
+};
+
 const PREFS_KEY = 'goban_dojo_13x13_prefs_v1';
 
 interface SavedPrefs {
@@ -51,6 +71,36 @@ interface SavedPrefs {
   showHints?: boolean;
   showBranches?: boolean;
   completedIds?: string[];
+  clearRecords?: Record<string, ClearStatus>;
+}
+
+function isClearStatus(value: unknown): value is ClearStatus {
+  return (
+    value === 'hints_perfect' ||
+    value === 'hints_mistake' ||
+    value === 'no_hints_perfect' ||
+    value === 'no_hints_mistake'
+  );
+}
+
+function getInitialClearRecords(saved: SavedPrefs): Record<string, ClearStatus> {
+  const records: Record<string, ClearStatus> = {};
+  if (saved.clearRecords && typeof saved.clearRecords === 'object') {
+    for (const [id, status] of Object.entries(saved.clearRecords)) {
+      if (isClearStatus(status)) {
+        records[id] = status;
+      }
+    }
+    return records;
+  }
+  if (Array.isArray(saved.completedIds)) {
+    for (const id of saved.completedIds) {
+      if (typeof id === 'string') {
+        records[id] = 'hints_perfect';
+      }
+    }
+  }
+  return records;
 }
 
 function loadPrefs(): SavedPrefs {
@@ -86,7 +136,10 @@ export default function App() {
   const [difficultyFilter, setDifficultyFilter] = useState<DifficultyFilter>('all');
   const [colorFilter, setColorFilter] = useState<ColorFilter>('all');
   const [lessonId, setLessonId] = useState<string>(DEFAULT_LESSON_ID);
-  const [completedIds, setCompletedIds] = useState<string[]>(saved.completedIds ?? []);
+  const [clearRecords, setClearRecords] = useState<Record<string, ClearStatus>>(() =>
+    getInitialClearRecords(saved),
+  );
+  const [confirmResetProgress, setConfirmResetProgress] = useState<boolean>(false);
 
   // Display preferences
   const [showCoords, setShowCoords] = useState<boolean>(saved.showCoords ?? true);
@@ -125,6 +178,16 @@ export default function App() {
   const [coachLoading, setCoachLoading] = useState<boolean>(false);
 
   const replyTimerRef = useRef<number | null>(null);
+  const showHintsRef = useRef<boolean>(showHints);
+  const usedHintsInAttemptRef = useRef<boolean>(showHints);
+  const madeMistakeInAttemptRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    showHintsRef.current = showHints;
+    if (showHints && mode === 'quiz' && !quizCompleted) {
+      usedHintsInAttemptRef.current = true;
+    }
+  }, [showHints, mode, quizCompleted]);
 
   const clearPendingTimer = useCallback(() => {
     if (replyTimerRef.current !== null) {
@@ -148,13 +211,18 @@ export default function App() {
           showMoveNumbers,
           showHints,
           showBranches,
-          completedIds,
+          clearRecords,
         }),
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [soundEnabled, showCoords, showMoveNumbers, showHints, showBranches, completedIds]);
+  }, [soundEnabled, showCoords, showMoveNumbers, showHints, showBranches, clearRecords]);
+
+  const completedCount = useMemo(
+    () => JOSEKI_LESSONS.filter((l) => Boolean(clearRecords[l.id])).length,
+    [clearRecords],
+  );
 
   const filteredLessons = useMemo(() => {
     return JOSEKI_LESSONS.filter((l) => {
@@ -217,6 +285,8 @@ export default function App() {
       setQuizScore({ best: 0, attempts: 0 });
       setAnsweredFirstTry({});
       setQuizPos(0);
+      usedHintsInAttemptRef.current = showHintsRef.current;
+      madeMistakeInAttemptRef.current = false;
 
       if (targetMode === 'quiz') {
         setBoard(createInitialQuizBoard(targetLesson));
@@ -358,11 +428,21 @@ export default function App() {
             setQuizPos(nextQuizPos);
             setCoachNotice('次の問題です。形のつながりと優先度を意識して選びましょう。');
           } else {
+            const usedHints = usedHintsInAttemptRef.current || showHintsRef.current;
+            const madeMistake = madeMistakeInAttemptRef.current;
+            const status: ClearStatus = usedHints
+              ? madeMistake
+                ? 'hints_mistake'
+                : 'hints_perfect'
+              : madeMistake
+                ? 'no_hints_mistake'
+                : 'no_hints_perfect';
             setQuizCompleted(true);
-            setCompletedIds((prev) =>
-              prev.includes(lesson.id) ? prev : [...prev, lesson.id],
-            );
-            setCoachNotice('この定石の練習をすべて完了しました！');
+            setClearRecords((prev) => ({
+              ...prev,
+              [lesson.id]: status,
+            }));
+            setCoachNotice(`この定石の練習をすべて完了しました！（記録：${CLEAR_LABELS[status]}）`);
           }
           replyTimerRef.current = null;
         }
@@ -371,11 +451,21 @@ export default function App() {
     } else if (nextQuizPos < quizIndices.length) {
       setQuizPos(nextQuizPos);
     } else {
+      const usedHints = usedHintsInAttemptRef.current || showHintsRef.current;
+      const madeMistake = madeMistakeInAttemptRef.current;
+      const status: ClearStatus = usedHints
+        ? madeMistake
+          ? 'hints_mistake'
+          : 'hints_perfect'
+        : madeMistake
+          ? 'no_hints_mistake'
+          : 'no_hints_perfect';
       setQuizCompleted(true);
-      setCompletedIds((prev) =>
-        prev.includes(lesson.id) ? prev : [...prev, lesson.id],
-      );
-      setCoachNotice('この定石の練習をすべて完了しました！');
+      setClearRecords((prev) => ({
+        ...prev,
+        [lesson.id]: status,
+      }));
+      setCoachNotice(`この定石の練習をすべて完了しました！（記録：${CLEAR_LABELS[status]}）`);
     }
   }, [
     currentQuizStep,
@@ -406,6 +496,10 @@ export default function App() {
           ...prev,
           [currentQuizStepIndex]: candidate.grade === 'best',
         }));
+      }
+
+      if (candidate.grade !== 'best') {
+        madeMistakeInAttemptRef.current = true;
       }
 
       if (soundEnabled) {
@@ -459,6 +553,7 @@ export default function App() {
           return;
         }
         if (soundEnabled) playFeedbackTone('good');
+        madeMistakeInAttemptRef.current = true;
         const evalFb = evaluateMoveFeedback(previewRes.state, point, lesson);
         const hintCoords = currentQuizStep.candidates?.map((c) => c.coord).join('・') ?? '';
         setQuizCustomFeedback(
@@ -564,6 +659,12 @@ export default function App() {
   const handleReset = useCallback(() => {
     resetForLessonAndMode(lesson, mode);
   }, [lesson, mode, resetForLessonAndMode]);
+
+  const handleResetProgress = useCallback(() => {
+    setClearRecords({});
+    setConfirmResetProgress(false);
+    setCoachNotice('クリア状況と問題数をリセットしました。');
+  }, []);
 
   const handleAskCoach = useCallback(async () => {
     setCoachLoading(true);
@@ -755,9 +856,11 @@ export default function App() {
                     <optgroup key={cat} label={groupLabel}>
                       {items.map((item) => {
                         const sideLabel = getLessonPlayerColor(item) === 'W' ? '白番' : '黒番';
+                        const status = clearRecords[item.id];
+                        const mark = status ? `${CLEAR_MARKS[status]} ` : '';
                         return (
                           <option key={item.id} value={item.id}>
-                            {completedIds.includes(item.id) ? '✓ ' : ''}
+                            {mark}
                             {item.shortTitle}（{sideLabel}・{item.difficulty === 'beginner' ? '入門' : '初級'}）
                           </option>
                         );
@@ -824,9 +927,39 @@ export default function App() {
               ))}
             </div>
 
-            <span className="font-mono text-xs text-[#615C55] tabular-nums whitespace-nowrap">
-              クリア {completedIds.filter((id) => JOSEKI_LESSONS.some((l) => l.id === id)).length} / {JOSEKI_LESSONS.length}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs text-[#615C55] tabular-nums whitespace-nowrap">
+                クリア {completedCount} / {JOSEKI_LESSONS.length}
+              </span>
+              {confirmResetProgress ? (
+                <div className="flex items-center gap-1" role="group" aria-label="クリア状況リセットの確認">
+                  <button
+                    type="button"
+                    onClick={handleResetProgress}
+                    className="h-7 rounded-[4px] border border-[#B83B2E]/50 bg-[#FBF4F3] px-2 text-xs font-medium text-[#B83B2E] transition-colors hover:bg-[#F5E4E2] whitespace-nowrap shrink-0"
+                  >
+                    消去する
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetProgress(false)}
+                    className="h-7 rounded-[4px] border border-[#D9D3C8] bg-white px-2 text-xs font-medium text-[#57524B] transition-colors hover:bg-[#F3F0EA] whitespace-nowrap shrink-0"
+                  >
+                    中止
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={completedCount === 0}
+                  onClick={() => setConfirmResetProgress(true)}
+                  className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-[#D9D3C8] bg-white px-2 text-xs font-medium text-[#57524B] transition-colors hover:bg-[#F3F0EA] disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  記録リセット
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Right: Board overlay toggles */}
